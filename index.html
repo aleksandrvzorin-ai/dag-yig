@@ -25,13 +25,75 @@
 (()=>{const rows=document.getElementById('rows'),status=document.getElementById('status'),viewer=document.getElementById('viewer'),viewerImage=document.getElementById('viewer-image'),viewerClose=document.getElementById('viewer-close'),search=document.getElementById('search');let allData=[];
 const letterNav=document.getElementById('letter-nav');let activeLetter='';
 const normalize=v=>String(v??'').normalize('NFKC').toLocaleLowerCase().replace(/[།་;,.:!?()\[\]{}"“”'’_-]+/g,' ').replace(/\s+/g,' ').trim();
-const tibetanInitial=v=>Array.from(String(v??'').normalize('NFC')).find(ch=>/[\u0F40-\u0F6C]/u.test(ch))||'—';
+// Tibetan dictionary order: use the root consonant for navigation and grouping.
+// An optional "Root" field (e.g. "ཀ") can resolve genuinely ambiguous spellings.
+const alphabet=Array.from('ཀཁགངཅཆཇཉཏཐདནཔཕབམཙཚཛཝཞཟའཡརལཤསཧཨ');
+const rank=ch=>{const n=alphabet.indexOf(ch);return n<0?999:n};
+const prefixRoots={
+ 'ག':'ཅཉཏདནཙཞཟཡཤས',
+ 'ད':'ཀགངཔབམ',
+ 'བ':'ཀགཅཏདཙཞཟཤས',
+ 'མ':'ཁགངཆཇཉཐདནཚཛ',
+ 'འ':'ཁགཆཇཐདཕབཚཛ'
+};
+const superscriptRoots={
+ 'ར':'ཀགངཇཉཏདནབམཙཛ',
+ 'ལ':'ཀགངཅཇཏདཔབཧ',
+ 'ས':'ཀགངཉཏདནཔབམཙ'
+};
+const subjoinedToBase=ch=>{
+ const cp=ch.codePointAt(0);
+ return cp>=0x0F90&&cp<=0x0FBC?String.fromCodePoint(cp-0x50):'';
+};
+function syllableParts(word){
+ const first=String(word??'').normalize('NFC').split(/[་།༎༏༐༑༔\s]/u)[0];
+ const chars=Array.from(first);
+ const bases=chars.filter(ch=>alphabet.includes(ch));
+ if(!bases.length)return {root:'—',syllable:first};
+ let index=0;
+ // Prefixes only count if the following letter can legally be their root.
+ // Do not mistake suffixes for roots (e.g. གངས has root ག).
+ if(bases.length>=2&&prefixRoots[bases[0]]?.includes(bases[1])){
+   const secondPosition=chars.indexOf(bases[1],chars.indexOf(bases[0])+1);
+   const afterSecond=chars.slice(secondPosition+1);
+   const hasVowelOrStack=afterSecond.some(ch=>/[\u0F71-\u0F84\u0F90-\u0FBC]/u.test(ch));
+   const hasThirdBase=bases.length>=3;
+   // For two-letter syllables, use a conservative prefix test.
+   if(hasThirdBase||hasVowelOrStack||bases[0]==='ད'&&bases[1]==='ཀ')index=1;
+ }
+ // Superscripts may follow a prefix or begin the syllable.
+ if(bases.length>index+1&&superscriptRoots[bases[index]]?.includes(bases[index+1])){
+   const candidate=bases[index+1];
+   const pos=chars.indexOf(candidate,chars.indexOf(bases[index])+1);
+   if(chars.slice(pos+1).some(ch=>/[\u0F71-\u0F84\u0F90-\u0FBC]/u.test(ch))||bases.length>index+2)index++;
+ }
+ // A subjoined consonant is the root of a stack unless it is a ya/ra/la/wa subscript.
+ const stackStart=chars.indexOf(bases[index]);
+ const next=chars[stackStart+1];
+ const sub=subjoinedToBase(next||'');
+ const root=sub&&!['ཡ','ར','ལ','ཝ'].includes(sub)?sub:bases[index];
+ return {root,syllable:first};
+}
+const tibetanInitial=item=>{
+ const explicit=typeof item==='object'?String(item.Root??'').trim():'';
+ if(alphabet.includes(explicit))return explicit;
+ return syllableParts(typeof item==='object'?(item.Tibetan??item.Lemma??''):item).root;
+};
+// CLDR Tibetan collation is supported by modern browsers; fall back to root order.
+const tibetanCollator=new Intl.Collator('bo',{usage:'sort',sensitivity:'variant'});
+const compareEntries=(a,b)=>{
+ const ar=tibetanInitial(a),br=tibetanInitial(b);
+ const primary=rank(ar)-rank(br);
+ if(primary)return primary;
+ const at=String(a.Tibetan??a.Lemma??''),bt=String(b.Tibetan??b.Lemma??'');
+ return tibetanCollator.compare(at,bt)||at.localeCompare(bt);
+};
 const matchesQuery=(item,q)=>{if(!q)return true;const fields=[item.Tibetan,item.Lemma,item.Transliteration,item.Gloss,item.Picture,item.Audio].map(normalize),terms=normalize(q).split(' ').filter(Boolean);return terms.every(term=>fields.some(field=>field.includes(term)));};
 const githubBase='https://raw.githubusercontent.com/aleksandrvzorin-ai/dag-yig/main/';
 const mediaUrl=(v,folder)=>{let s=String(v??'').trim().replaceAll('\\','/');if(!s)return '';if(/^https?:\/\//i.test(s))return s;s=s.replace(/^\.\//,'');if(s.startsWith(folder+'/'))s=s.slice(folder.length+1);if(s.includes('/'))s=s.split('/').pop();return encodeURI(githubBase+folder+'/'+s);};
 function cell(text,className=''){const td=document.createElement('td');td.textContent=String(text??'');if(className)td.className=className;return td}
-function buildLetterNav(data){const letters=[...new Set(data.map(item=>tibetanInitial(item.Tibetan??item.Lemma??'')).filter(v=>v!=='—'))].sort((a,b)=>a.localeCompare(b,'bo'));letterNav.replaceChildren();const add=(label,value)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-pressed',String(activeLetter===value));b.onclick=()=>{activeLetter=activeLetter===value?'':value;buildLetterNav(allData);render()};letterNav.append(b)};add('All','');letters.forEach(x=>add(x,x))}
-function render(data){if(Array.isArray(data)){allData=data;buildLetterNav(allData)}const q=search.value.trim();rows.replaceChildren();let count=0,current='';const filtered=allData.filter(item=>{const tibetan=item.Tibetan??item.Lemma??'';return(!activeLetter||tibetanInitial(tibetan)===activeLetter)&&matchesQuery(item,q)&&[tibetan,item.Transliteration,item.Gloss,item.Picture,item.Audio].some(v=>String(v??'').trim())}).sort((a,b)=>{const at=a.Tibetan??a.Lemma??'',bt=b.Tibetan??b.Lemma??'';return tibetanInitial(at).localeCompare(tibetanInitial(bt),'bo')||at.localeCompare(bt,'bo')});for(const item of filtered){const tibetan=item.Tibetan??item.Lemma??'',transliteration=item.Transliteration??'',gloss=item.Gloss??'',picture=item.Picture??'',audio=item.Audio??'',group=tibetanInitial(tibetan);if(group!==current){current=group;const gr=document.createElement('tr'),gd=document.createElement('td');gr.className='letter-group';gd.colSpan=5;gd.textContent=group;gr.append(gd);rows.append(gr)}const tr=document.createElement('tr');tr.append(cell(tibetan,'tibetan'),cell(transliteration),cell(gloss));const ptd=document.createElement('td'),pic=mediaUrl(picture,'images');if(pic){const img=document.createElement('img');img.className='pic';img.alt=String(transliteration||tibetan||'Illustration');img.src=pic;img.tabIndex=0;img.title='Select to enlarge';const open=()=>{viewerImage.src=img.src;viewerImage.alt=img.alt;viewer.showModal()};img.onclick=open;img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}};ptd.append(img)}const atd=document.createElement('td'),sound=mediaUrl(audio,'audio');if(sound){const player=document.createElement('audio');player.controls=true;player.preload='none';player.src=sound;atd.append(player)}tr.append(ptd,atd);rows.append(tr);count++}if(!count){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=5;td.className='empty';td.textContent='No matching entries.';tr.append(td);rows.append(tr)}status.textContent=`Entries found: ${count}.`;}
+function buildLetterNav(data){const letters=[...new Set(data.map(item=>tibetanInitial(item)).filter(v=>v!=='—'))].sort((a,b)=>rank(a)-rank(b));letterNav.replaceChildren();const add=(label,value)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-pressed',String(activeLetter===value));b.onclick=()=>{activeLetter=activeLetter===value?'':value;buildLetterNav(allData);render()};letterNav.append(b)};add('All','');letters.forEach(x=>add(x,x))}
+function render(data){if(Array.isArray(data)){allData=data;buildLetterNav(allData)}const q=search.value.trim();rows.replaceChildren();let count=0,current='';const filtered=allData.filter(item=>{const tibetan=item.Tibetan??item.Lemma??'';return(!activeLetter||tibetanInitial(item)===activeLetter)&&matchesQuery(item,q)&&[tibetan,item.Transliteration,item.Gloss,item.Picture,item.Audio].some(v=>String(v??'').trim())}).sort(compareEntries);for(const item of filtered){const tibetan=item.Tibetan??item.Lemma??'',transliteration=item.Transliteration??'',gloss=item.Gloss??'',picture=item.Picture??'',audio=item.Audio??'',group=tibetanInitial(item);if(group!==current){current=group;const gr=document.createElement('tr'),gd=document.createElement('td');gr.className='letter-group';gd.colSpan=5;gd.textContent=group;gr.append(gd);rows.append(gr)}const tr=document.createElement('tr');tr.append(cell(tibetan,'tibetan'),cell(transliteration),cell(gloss));const ptd=document.createElement('td'),pic=mediaUrl(picture,'images');if(pic){const img=document.createElement('img');img.className='pic';img.alt=String(transliteration||tibetan||'Illustration');img.src=pic;img.tabIndex=0;img.title='Select to enlarge';const open=()=>{viewerImage.src=img.src;viewerImage.alt=img.alt;viewer.showModal()};img.onclick=open;img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}};ptd.append(img)}const atd=document.createElement('td'),sound=mediaUrl(audio,'audio');if(sound){const player=document.createElement('audio');player.controls=true;player.preload='none';player.src=sound;atd.append(player)}tr.append(ptd,atd);rows.append(tr);count++}if(!count){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=5;td.className='empty';td.textContent='No matching entries.';tr.append(td);rows.append(tr)}status.textContent=`Entries found: ${count}.`;}
 viewerClose.addEventListener('click',()=>viewer.close());viewer.addEventListener('click',e=>{if(e.target===viewer)viewer.close()});viewer.addEventListener('close',()=>viewerImage.removeAttribute('src'));
 const embeddedData=[
  {"Tibetan":"དཀར་པོ།","Transliteration":"dkar po","Gloss":"white","Picture":"dkar po.jpg","Audio":"dkar po.mp3"},
